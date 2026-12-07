@@ -126,6 +126,7 @@ class DEH():
         self.PAA_i = 0
         self.mu = 0
         self.nu = 0 
+        self.nu_level = -1
         self.sparsifying=False
         self.delta_mu = 0
         self.reg_list = []
@@ -150,6 +151,10 @@ class DEH():
         self.save_intermediates = False
         self.use_binary_spectra=False
         self.max_level = 8
+        self.shrink=1.0
+        self.eta = 0.0
+        self.eta_w = 1
+        self.level_scores = ()
         
         self.log_filename = log_filename
         if self.log_filename:
@@ -1534,14 +1539,32 @@ class DEH():
                         self.hprint("naming ", i, " as ", new_name)
                         self.nodes[new_name]=self.nodes[i]
                         self.nodes.pop(i)
+            remaining = node
+                
             
         else:
             self.nodes.pop(node) 
             all_nodes = list(self.nodes.keys())
             for i in all_nodes:
-                if (node in i):
-                    if i[:len(node)]==node:
-                        self.nodes.pop(i)
+                if i[:len(node)]==node:
+                    self.nodes.pop(i)
+            twin = node[:-1]+'0'
+            remaining = node[:-1]+'0'
+            
+        # check to see if twin has a splitter
+        if (twin + '1') in all_nodes:
+            new_nodes = list(self.nodes.keys())
+            steady_new_nodes = list(self.nodes.keys())
+            print("twin", twin)
+            for n in new_nodes:
+                for l in range(self.get_depth()+1):
+                    if len(n) == l:
+                        if n[:(len(node)-1)]==node[:-1]:
+                            if n in steady_new_nodes:
+                                self.nodes[n[:(len(twin)-1)]+n[(len(twin)):]]=self.nodes.pop(n)
+                                steady_new_nodes = list(self.nodes.keys())
+        
+        
         
         self.hprint(self.nodes.keys())
         
@@ -2237,7 +2260,7 @@ class DEH():
                         count += 1
             self.hprint(count)
             
-            rows = (count // 5) + 1
+            rows = ((count-1) // 5) + 1
             fig, ax = plt.subplots(rows, np.minimum(count,5), figsize=(8,2*np.minimum(count,5)))
             ax = ax.flatten()
             for i, a in enumerate(ax):
@@ -2395,7 +2418,8 @@ class DEH():
             pass
         self.h5file.close()
                 
-    def display_spectra(self, spectra_list=(), names = (), wl=(), normalizer = 1, **kwargs):
+    def display_spectra(self, spectra_list=(), names = (), wl=(), normalizer = 1,
+                        start=0, end=-1, **kwargs):
         if self.verbose:
             if len(spectra_list)==0:
                 spectra_list = [i for i in self.nodes if len(i)==self.get_depth()]
@@ -2405,9 +2429,13 @@ class DEH():
                 names = spectra_list
             for i, x in enumerate(spectra_list):
                 if len(names)==len(spectra_list):
-                    plt.plot(wl, self.nodes[x].classifier/normalizer, label = names[i])
+                    plt.plot(wl[start:end],
+                             self.nodes[x].classifier[start:end]/normalizer,
+                             label = names[i])
                 else:
-                    plt.plot(wl, self.nodes[x].classifier/normalizer, label = i)
+                    plt.plot(wl[start:end],
+                             self.nodes[x].classifier[start:end]/normalizer,
+                             label = i)
             plt.legend(**kwargs)
 
     def display_map(self, spectrum, ax=plt):
@@ -4159,6 +4187,7 @@ class DEH():
                     #print('snowd',snode)
                     loc_lambda = self.intermediate_lambda_product(node + '0', snode)
                     if vtype=='s':
+                        #print(out.shape, loc_lambda.shape, self.nodes[snode].classifier.shape)
                         out += np.outer(loc_lambda, self.nodes[snode].classifier)
                     elif vtype=='a':
                         out[:,i] += loc_lambda #* self.nodes[snode].map -- these come in with multiplication by A later
@@ -4176,6 +4205,17 @@ class DEH():
         #print("outmax", out.max())
 
         return out
+    
+    
+    def eta_slope(self, x):
+        return np.maximum(np.minimum((x-0.5)/self.eta_w,.5),-.5) - 0.5
+    
+    
+    def eta_acc(self):
+        #if np.abs(x - 0.5) < self.eta_w:
+        return 1/self.eta_w
+        #else:
+        #    return 0
     
     
     def node_grad(self, node, data, scaling_factor=1, var='W', metropolis=False,
@@ -4197,14 +4237,15 @@ class DEH():
         pix_out = (self.nodes[node].splitter[0]@sdata.T + self.nodes[node].splitter[1] + 1)/2 
         split_pix = np.abs(pix_out-0.5) < 0.5
         self.hprint(split_pix.sum(), " split pix")
-        if np.sum(split_pix)<2:
+        
+        if np.sum(split_pix)<1:
             self.hprint(node, " node has too few mixed pixels")
-            print(pix_out[:10])
+            #print(pix_out[:10])
             
             self.increment_ui(node, pix_out)
             self.increment_li(node, pix_out)
             S = self.simple_predict(sdata.astype(np.float64))
-            #return -1
+            return -1
             
         mu = self.nodes[node].mu
         if self.use_bsp:
@@ -4229,9 +4270,17 @@ class DEH():
         #self.populate_fns(data, alg='simple')
         depth = self.get_depth()
         
+        endnodes = self.get_end_nodes()
+        pnodes = [n for n in endnodes if n[:(len(node)+1)]==node+'0']
+        nnodes = [n for n in endnodes if n[:(len(node)+1)]==node+'1']
+        amaxes = np.argmax(S,axis=0)
+        pix_maxes = np.array([S[s,i] for i,s in enumerate(amaxes)])
+        sub0p5 = pix_maxes < 0.5
         
-        
-        factors = 1.0 * scaling_factor**np.arange(depth + 1)
+        if len(self.level_scores)==0:
+            factors = 1.0 * scaling_factor**np.arange(depth + 1)
+        else:
+            factors = np.array([1/i for i in self.level_scores])
         factors /= np.sum(factors)
         if r == 0:
             if self.only_ends:
@@ -4277,10 +4326,12 @@ class DEH():
             #num2 = np.zeros(sdata.shape)
             for i in range(start_layer,depth+1):
                 eL = self.remainder_at_level(data, i)
+                #print(eL, i)
                 
                                 
                 
                 out = self.aggregate_node_at_level(node, i, data)
+                #print("out", out)
                 out_reg = self.aggregate_node_at_level(node, i, sdata, vtype='a')
                 if metropolis:
                     werr = np.sum(np.multiply(eL, out), axis=1)
@@ -4296,6 +4347,7 @@ class DEH():
                     #A *= 1 #+ 2 * is_exempt * (1 - self.exemption_rate)
                     werr = factors[i]*np.sum(np.multiply(eL, out), axis=1)
                     #na += factors[i]*np.multiply(sdata.T,np.multiply(werr*self.nodes[node].map, self.weights)).T
+                    #print(werr, "werr")
                     Areg = np.sum(np.multiply(A, out_reg), axis=1)
                     #nb += factors[i]*np.multiply(sdata.T,np.multiply(Areg*self.nodes[node].map, self.weights)).T
                     ## moved where weights are applied, should be before Areg is introduced:
@@ -4315,12 +4367,38 @@ class DEH():
                 werr_w = werr
                 #werr_w = np.multiply(self.weights, werr)
                 #print(node, werr_w.shape, sdata.shape, num.shape)
+                #print("werr_w", werr_w)
                 num += np.multiply(sdata.T, werr_w).T#factors[i]*
-            if self.nu > 0:
-                #the nu regularization is applied only to the lowest level
-                aL2_reg = self.attn_L2_prefix_calc(node,depth)[0]
-                aL2_reg *= self.weights
-                num -= factors[depth]*self.nu*np.multiply(sdata.T, aL2_reg).T/2
+                if i == self.nu_level:
+                    if self.nu > 0:
+                        aL2_reg = self.attn_L2_prefix_calc(node,i)[0]
+                        aL2_reg *= self.weights
+                        num -= factors[i]*self.nu*np.multiply(sdata.T, aL2_reg).T/2
+                #print(num)
+                #print("level ", i)
+            if self.nu_level < 0:
+                if self.nu > 0:
+                    #the nu regularization is applied only to the lowest level
+                    aL2_reg = self.attn_L2_prefix_calc(node,depth)[0]
+                    aL2_reg *= self.weights
+                    num -= factors[depth]*self.nu*np.multiply(sdata.T, aL2_reg).T/2
+                    
+            if self.eta > 0:
+                for i,n in enumerate(endnodes):
+                    if n in pnodes:
+                        relpix = amaxes == i
+                        #contrib = relpix*sub0p5*(0.5-pix_maxes)
+                        contrib = relpix*self.eta_slope(pix_maxes)
+                        mult = np.multiply(sdata.T, contrib)
+                        #print(num.shape, mult.shape)
+                        num -= factors[depth]*self.eta*mult.T/2
+                    elif n in nnodes:
+                        relpix = amaxes == i
+                        #contrib = relpix*sub0p5*(0.5-pix_maxes)
+                        contrib = relpix*self.eta_slope(pix_maxes)
+                        mult = np.multiply(sdata.T, contrib)
+                        num += factors[depth]*self.eta*mult.T/2
+                        
                 
             l2_dir = 2*self.nodes[node].splitter[0].reshape(1,-1)
             l2_mean = 2*np.sum(self.nodes[node].splitter[0])*np.ones((1,L))/L
@@ -4347,12 +4425,13 @@ class DEH():
             #print(self.nodes[node].W_update)
             xw = sdata@self.nodes[node].W_update/2
             #print(xw)
+            #print(xw)
             if xw.any()==0:
-                plt.plot(self.nodes[node].W_update)
-                plt.title(node)
-                plt.show()
-                self.nodes[node].splitter=(0*self.nodes[node].splitter[0],
-                                           0*self.nodes[node].splitter[1])
+                #plt.plot(self.nodes[node].W_update)
+                #plt.title(node)
+                #plt.show()
+                #self.nodes[node].splitter=(0*self.nodes[node].splitter[0],
+                #                           0*self.nodes[node].splitter[1])
                 return -1
                 #self.logger.warning('we have a problem with the W update')
                 #assert False
@@ -4419,26 +4498,59 @@ class DEH():
                 num += werr_w*self.nodes[node].map#factors[i]*
                 denom += nl*self.nodes[node].map**2#factors[i]*
                 
+            if i == self.nu_level:
+                if self.nu > 0:
+                    #aL2_reg = self.attn_L2_prefix_calc(node,i)[0]
+                    #aL2_reg *= self.weights
+                    aL2_num, aL2_denom = self.attn_L2_prefix_calc(node,i)
+                    aL2_num *= self.weights
+                    aL2_denom *= self.weights
+                    #num -= factors[i]*self.nu*np.multiply(sdata.T, aL2_reg).T/2
+                    num -= factors[i]*self.nu*np.multiply(xw, aL2_num)/2
+                    denom += factors[i]*self.nu*np.multiply(xw**2, aL2_denom)/2
+
+                
             #error calculation
             e_type1 = np.sum(np.multiply((eL**2).T, self.weights), axis=0).astype(np.float64).mean()
             e_type2 = -rloc * np.sum(np.multiply(A.T**2, 1), axis=0).astype(np.float64).mean()
             o_err += (factors[i]*e_type1 + e_type2)
             
-        
-        if self.nu > 0:
-            #the nu regularization is applied only to the lowest level
-            #STILL NEED TO MULTIPLY BY XW SOMEWHERE AND ADD DENOM
-            beta = -np.sum(num[init_incl])/np.sum(denom[init_incl])
-            #print(var, "initial beta guess", beta)
-            aL2_num, aL2_denom = self.attn_L2_prefix_calc(node,depth)
-            aL2_num *= self.weights
-            aL2_denom *= self.weights
+        if self.eta > 0:
+            for i,n in enumerate(endnodes):
+                if n in pnodes:
+                    relpix = amaxes == i
+                    #contrib = relpix*sub0p5*(0.5-pix_maxes)*xw
+                    contrib = relpix*self.eta_slope(pix_maxes)#*xw
+                    mult = np.multiply(xw, contrib)
+                    num -= factors[depth]*self.eta*mult.T/2
+                    #denom += self.eta*relpix*sub0p5*xw**2 * 0.5**2  #/2
+                    #denom += self.eta*relpix*(~sub0p5)*xw**2 * (0.5/pix_maxes)**2 #/2
+                elif n in nnodes:
+                    relpix = amaxes == i
+                    #contrib = relpix*sub0p5*(0.5-pix_maxes)#*xw
+                    contrib = relpix*self.eta_slope(pix_maxes)
+                    mult = np.multiply(xw, contrib)
+                    num += factors[depth]*self.eta*mult.T/2
+                    #denom += self.eta*relpix*sub0p5*xw**2 * 0.5**2 #/2
+                    #denom += self.eta*relpix*(~sub0p5)*xw**2 * (0.5/pix_maxes)**2 #/2
+            #with new system, same denom is applied averywhere
+            denom += self.eta*factors[depth]*xw**2 * self.eta_acc() #/2 #/4 #/2
             
-            #print(var, num[:5])
-            num -= factors[depth]*self.nu*np.multiply(xw, aL2_num)/2
-            #print(var, num[:5])
-            denom += factors[depth]*self.nu*np.multiply(xw**2, aL2_denom)/2
-            beta = -np.sum(num[init_incl])/np.sum(denom[init_incl])
+        if self.nu_level < 0:
+            if self.nu > 0:
+                #the nu regularization is applied only to the lowest level
+                #STILL NEED TO MULTIPLY BY XW SOMEWHERE AND ADD DENOM
+                #beta = -np.sum(num[init_incl])/np.sum(denom[init_incl])
+                #print(var, "initial beta guess", beta)
+                aL2_num, aL2_denom = self.attn_L2_prefix_calc(node,depth)
+                aL2_num *= self.weights
+                aL2_denom *= self.weights
+
+                #print(var, num[:5])
+                num -= factors[depth]*self.nu*np.multiply(xw, aL2_num)/2
+                #print(var, num[:5])
+                denom += factors[depth]*self.nu*np.multiply(xw**2, aL2_denom)/2
+        #beta = -np.sum(num[init_incl])/np.sum(denom[init_incl])
             #print(var, " final beta guess ", beta)
             
             
@@ -4796,7 +4908,7 @@ class DEH():
         if n_update_points > 0:
             if len(prob_map)==0:
                 S=self.simple_predict(sdata)
-                print("prodsumis", np.sum(product_sum_3way(S)))
+                #print("prodsumis", np.sum(product_sum_3way(S)))
                 prob_map = {}
                 for n in nodes:
                     if len(n) >= 0:
@@ -5347,18 +5459,42 @@ class DEH():
         return (mins[min(mins, key=mins.get)], mins[max(mins, key=mins.get)])
     
     
-    def sparse_grow_node(self, data, split_var, to_grow):
+    def sparse_grow_node(self, indata, split_var, to_grow):
+        if indata.shape[1]==2*split_var.shape[1]:
+            print("in here")
+            data = indata[:,:split_var.shape[1]]
+        else:
+            data = indata
         self.grow_node(to_grow)
+        self.nodes[to_grow].splitter = (np.zeros(split_var.shape[1], dtype=np.float32), 0)
+        #print(self.nodes[to_grow].splitter[0].shape)
+        self.simple_predict(split_var)
         self.hprint(to_grow, "2grow")
+        #print(data.shape)
         if np.sum(self.nodes[to_grow].map==1)>1:
             pts = self.nodes[to_grow].map==1
         elif np.sum(self.nodes[to_grow].map>0.5)>1:
             pts = self.nodes[to_grow].map>0.5
         else:
             pts = self.nodes[to_grow].map>0
-        a, e0, e1 = quick_split(data[pts].astype(np.float64), even=False)
-        splitter_a = classifiers_2_svm(e0, e1)
-        out = (data[pts]@splitter_a[0]+splitter_a[1]+1)/2
+        #print(pts.shape, data.shape)
+        try:
+            a, e0, e1 = quick_split(data[pts].astype(np.float64), even=False)
+            splitter_a = classifiers_2_svm(e0, e1)
+            if len(self.nodes[to_grow].splitter[0])!=len(splitter_a[0]):
+                splitter_a = (splitter_a[0][-len(self.nodes[to_grow].splitter[0]):],
+                              splitter_a[1])
+            self.nodes[to_grow].splitter = splitter_a
+            #print(e0.shape, e1.shape, splitter_a[0].shape)
+            #self.nodes[to_grow+'0'].classifier[:] = e0
+            #self.nodes[to_grow+'1'].classifier[:] = e1
+        except AssertionError:
+            splitter_a = (0*split_var[pts][0],0)
+            self.nodes[to_grow].splitter = splitter_a#0*self.nodes[''].classifier, 0
+            #self.nodes[to_grow+'0'].classifier[:] = data[pts][0]
+            #self.nodes[to_grow+'1'].classifier[:] = data[pts][-1]
+            return -1
+        out = (split_var[pts]@splitter_a[0]+splitter_a[1]+1)/2
         #ensure that nothing vanishes
         out_upper = out >= 1
         if out_upper.sum()==0:
@@ -5368,11 +5504,24 @@ class DEH():
             out_lower[np.argmin(out)] = True
         mean0 = np.mean(split_var[pts][out_lower], axis=0)
         mean1 = np.mean(split_var[pts][out_upper], axis=0)
-        splitter = classifiers_2_svm(mean0, mean1)
+        try:
+            splitter = classifiers_2_svm(mean0, mean1)
+        except AssertionError:
+            splitter = 0*self.nodes[''].classifier, 0
         self.nodes[to_grow].splitter = splitter#0*self.nodes[''].classifier, 0
+        if data.shape[1]!=split_var.shape[1]:
+            self.nodes[to_grow].splitter = (np.zeros(split_var.shape[1], dtype=np.float32), 0)
+            #if data.shape[1]==2*split_var.shape[1]:
+            #    self.nodes[to_grow].splitter = (splitter[0][split_var.shape[1]:], 0)
+            #3else:
+            #    self.nodes[to_grow].splitter = (np.zeros(split_var.shape[1], dtype=np.float32), 0)
+        self.nodes[to_grow+'0'].classifier[:] = indata[pts][np.argmin(out)]
+        self.nodes[to_grow+'1'].classifier[:] = indata[pts][np.argmax(out)]
         
         
-    def equiliberate(self, image, n_runs=10, n_pts=1000, sampling_points=(), obj_record=[], epsilon = 0.0,
+        
+    def equiliberate(self, image, n_runs=10, n_pts=1000, sampling_points=(),
+                     obj_record=[], epsilon = 0.0,
                     split_var=(), increment=False):
         if len(split_var)==0:
             split_var=image
@@ -5482,6 +5631,8 @@ class DEH():
         ncycles = 1
         e_reg_max =  obj
         self.nu = e_reg_max
+        min_max = np.max(S, axis=0).min()
+        print("starting with ", min_max)
         while go_on:
             print("on cycle number ", ncycles)
             ncycles += 1
@@ -5490,18 +5641,24 @@ class DEH():
                               split_var=split_var)
             
             S = self.simple_predict(split_var[sampling_points])
-            i3w = product_sum_3way(S).sum()/S.shape[-1]#initial 3-way product sum
-            print(i3w, self.nu)
             
-            if i3w < (setpoint+EPS):
-                go_on = False
-            
+            if setpoint > 0:
+                i3w = product_sum_3way(S).sum()/S.shape[-1]#initial 3-way product sum
+                print(i3w, self.nu)
+                min_max = np.max(S, axis=0).min()
+                print('minmax', min_max, (np.max(S, axis=0) < 0.5).sum(), self.nu) 
+                if i3w < (setpoint+EPS):
+                    go_on = False
+            else:
+                min_max = np.max(S, axis=0).min()
+                print('minmax', min_max, self.nu) 
+                if min_max >= 0.5:
+                    go_on = False
+
             if go_on:
-                if i3w < 0.9*i3w_init:
-                    loc_rat = 2*rate
-                else:
-                    loc_rat = rate
-                self.nu *= 2**(1/loc_rat)
+                self.nu *= 2**(1/rate)
+            else:
+                return self.nu
                 
             
             
@@ -5671,6 +5828,38 @@ class DEH():
 
         return nodes_2_sum
     
+    
+    def ones_by_node(self):
+        '''
+        Note that this version requires simple predict to already be run
+        ipp = interpretable pixel proportion
+        '''
+        #margin = 0.25 # should become a hyperparameter
+        depth = self.get_depth()
+        ipps = []
+        ip_unnormed = []
+        not_sat = self.weights > 0
+        ones = 0
+        n_nodes = 0 
+        nodes_2_sum = self.get_nodes_2_sum()
+        for n in nodes_2_sum:
+            ones += (self.nodes[n].map==1).sum()/not_sat.sum()
+            n_nodes += 1
+        #nodes_2_sum = self.get_nodes_2_sum()
+        #for n in nodes_2_sum:
+        #    delta = 8*(np.maximum(self.nodes[n].map-0.5,0)**8)
+        #    l_ip = delta.sum()#(self.nodes[n].map>(0.5+margin)).sum()
+        #    ip_unnormed.append(l_ip)
+        #    #ipps.append(l_ip/len(self.nodes[n].map))
+        #integrated_ipp = 0 
+        #normalizer = 0
+        #f#or i in range(depth):
+        #    integrated_ipp += ipps[i]
+        #    normalizer += 1
+        #integrated_ipp /= normalizer
+        return ones / n_nodes
+    
+    
     def ipp_by_level(self):
         '''
         Note that this version requires simple predict to already be run
@@ -5681,20 +5870,26 @@ class DEH():
         ipps = []
         ip_unnormed = []
         not_sat = self.weights > 0
+        ipp = 0
+        n_nodes = 0 
         nodes_2_sum = self.get_nodes_2_sum()
         for n in nodes_2_sum:
-            delta = 8*(np.maximum(self.nodes[n].map-0.5,0)**8)
-            l_ip = delta.sum()#(self.nodes[n].map>(0.5+margin)).sum()
-            ip_unnormed.append(l_ip)
-            #ipps.append(l_ip/len(self.nodes[n].map))
+            ipp += (self.nodes[n].map==0).sum()/not_sat.sum()
+            n_nodes += 1
+        #nodes_2_sum = self.get_nodes_2_sum()
+        #for n in nodes_2_sum:
+        #    delta = 8*(np.maximum(self.nodes[n].map-0.5,0)**8)
+        #    l_ip = delta.sum()#(self.nodes[n].map>(0.5+margin)).sum()
+        #    ip_unnormed.append(l_ip)
+        #    #ipps.append(l_ip/len(self.nodes[n].map))
         #integrated_ipp = 0 
         #normalizer = 0
         #f#or i in range(depth):
         #    integrated_ipp += ipps[i]
         #    normalizer += 1
         #integrated_ipp /= normalizer
-            
-        return (ipps, np.sum(ip_unnormed)/(len(nodes_2_sum)*not_sat.sum()))
+        return ipp / n_nodes
+        #return (ipps, np.sum(ip_unnormed)/(len(nodes_2_sum)*not_sat.sum()))
     
     
     def sparseness_by_level(self):
@@ -7411,8 +7606,13 @@ class DEH():
             self.endnode_localization = {}
             self.endnode_pct2 = {}
             self.endnode_minpix = {}
-            nodes_2_check = [n for n in self.get_base_endnodes() if len(n) <= max_level]        
-
+            self.endnode_nzeros = {}
+            self.endnode_qsp = {}
+            self.endnode_l1 = {}
+            self.endnode_ones = {}
+            nodes_2_checka = [n for n in self.get_base_endnodes() if len(n) < max_level]
+            S = self.simple_predict(split_var)
+            nodes_2_check = [n for n in nodes_2_checka if np.sum(self.nodes[n].map>0.5) >2]
             
             print(nodes_2_check, " = nodes to check")
             for en in nodes_2_check:
@@ -7462,14 +7662,23 @@ class DEH():
                     
                     #self.nodes[en].deh.shake(data, n_runs=n_runs, n_pts=n_update_pts[0],
                     #                         obj_record=obj_record, split_var=split_var)
-                    self.nodes[en].deh.shake(data, n_runs=n_runs, n_pts=n_update_pts[0],
-                                             obj_record=obj_record, split_var=split_var,
-                                            penalty='nu')
+                    #self.nodes[en].deh.shake(data, n_runs=n_runs, n_pts=n_update_pts[0],
+                    #                         obj_record=obj_record, split_var=split_var,
+                    #                        penalty='nu')
                     
-                    #S = self.nodes[en].deh.simple_predict(split_var)
-                    #i3w = product_sum_3way(S).sum()/S.shape[-1]
-                    #self.nodes[en].deh.gL2_sparsify(data, n_points=n_update_pts[-1], n_runs=n_runs,
-                    #              split_var=split_var, setpoint=i3w*(1/(n_runs+1)))
+                    self.update_spectra=True
+                    S = self.nodes[en].deh.simple_predict(split_var)
+                    i3w = product_sum_3way(S).sum()/S.shape[-1]
+                    self.nodes[en].deh.gL2_sparsify(data, n_points=n_update_pts[0], n_runs=n_runs,
+                                  split_var=split_var, setpoint=i3w*(1/(n_runs+1)))
+                    
+                    
+                    #self.nodes[en].deh.equiliberate(data, 
+                    #                                obj_record=obj_record,
+                    #                                n_runs=n_runs,
+                    #                                n_pts=n_update_pts[-1],
+                    #                                epsilon=0,
+                    #                               split_var = split_var)
                     
                     
                     self.nodes[en].deh.equiliberate(data, 
@@ -7479,11 +7688,12 @@ class DEH():
                                                     epsilon=0,
                                                    split_var = split_var)
                     
-                    self.update_spectra=True
+                    self.nodes[en].deh.nu = 0
+                    
                     self.nodes[en].deh.equiliberate(data, 
                                                     obj_record=obj_record,
                                                     n_runs=n_runs,
-                                                    n_pts=n_update_pts[0],
+                                                    n_pts=n_update_pts[-1],
                                                     epsilon=0,
                                                    split_var = split_var)
                     
@@ -7513,7 +7723,11 @@ class DEH():
                                                                 self.nodes[en].deh.get_depth())
                     w_err = np.sum(np.multiply((eL**2).T, self.full_weights), axis=0).mean()
                     self.endnode_scores[en] = w_err
+                    l1_norms = np.sum(np.abs(data), axis=1)
+                    we1 = np.sum(np.multiply((np.abs(eL)).T, 1/l1_norms), axis=0).mean()
+                    self.endnode_l1[en] = we1
                     self.nodes[en].deh.display_level(self.nodes[en].deh.get_depth())
+                    self.endnode_ones[en] = self.nodes[en].deh.ones_by_node()
                     self.endnode_coherences[en] = self.nodes[en].deh.coherence()
                     self.endnode_mpps[en] = self.nodes[en].deh.mpp_by_level()
                     self.endnode_ipps[en] = self.nodes[en].deh.ipp_by_level()
@@ -7522,6 +7736,9 @@ class DEH():
                     self.endnode_minpix[en] = self.nodes[en].deh.check_whether_en_has_pix()
                     self.endnode_localization[en] = self.nodes[en].deh.localization_of_lowest_level()
                     self.endnode_pct2[en] = twoen_percent(S)
+                    self.endnode_nzeros[en] = (S==0).sum()/S.shape[1]
+                    self.endnode_qsp[en] = 1-(S.astype(np.float128)**2).sum()/S.shape[1]
+                    
                     
                     if self.save_intermediates:
                         self.nodes[en].deh.save(save_name+'_' + en + '_' + str(len(self.get_end_nodes()))+'_OPTION.h5')
@@ -7544,6 +7761,8 @@ class DEH():
             print('2ness', self.endnode_pct2)
             print('ipps', self.endnode_ipps)
             print('minpix', self.endnode_minpix)
+            print('L1', self.endnode_l1)
+            print('ones', self.endnode_ones)
             self.summary_log("Number of endnodes: " + str(len(nodes_2_check)))
             self.summary_log(self.endnode_scores)
             self.summary_log(self.endnode_mpps)
@@ -7552,9 +7771,19 @@ class DEH():
             self.summary_log(self.endnode_pct2)
             self.summary_log(self.endnode_ipps)
             self.summary_log(self.endnode_minpix)
+            self.summary_log(self.endnode_nzeros)
+            self.summary_log(self.endnode_qsp)
+            self.summary_log(self.endnode_l1)
+            self.summary_log(self.endnode_ones)
             self.hprint(self.endnode_coherences)
             valid_endnode_scores = self.check_splitting_criteria()
             
+            minl1 = min(self.endnode_l1, key=self.endnode_scores.get)
+            maxl1 = self.endnode_l1[minl1]*1.1
+            valid_nzeros = {key:self.endnode_nzeros[key] for key in self.endnode_nzeros\
+                           if self.endnode_l1[key] < maxl1}
+            valid_ones = {key:self.endnode_ones[key] for key in self.endnode_ones\
+                           if self.endnode_l1[key] < maxl1}
             #self.save(save_name+'_' +'eq' + '_' + str(len(self.get_end_nodes()))+'.h5')
             #if partitions are present, check localization
             #localization is always generated, it is -1 if there are no partitions
@@ -7585,8 +7814,9 @@ class DEH():
             #else:
             #    mpps = {s:self.endnode_mpps[s][1] for s in valid_nodes}
             #    to_accept = min(mpps, key=mpps.get)
-            to_accept = min(valid_endnode_scores, key=valid_endnode_scores.get)
-            print("to-accept is ", to_accept)
+            #print('valid nzeroes', valid_nzeros)
+            #to_accept = min(valid_nzeros, key=valid_nzeros.get)
+           # print("to-accept is ", to_accept)
             #to_accept = min(self.endnode_mpps, key=self.endnode_mpps.get)
             
             
@@ -7599,8 +7829,11 @@ class DEH():
             #better_half_ipps = {s:self.endnode_ipps[s][-1] for s in valid_nodes \
             #                          if len(s)==min_len}
             
-            if len(valid_endnode_scores)>0:
-                to_accept = min(valid_endnode_scores, key=valid_endnode_scores.get)
+            if len(self.endnode_l1)>0:
+                #to_accept = min(valid_endnode_scores, key=valid_endnode_scores.get)
+                #print("to-accept is ", to_accept)
+                #print('valid ones', valid_ones)
+                to_accept = min(self.endnode_l1, key=self.endnode_l1.get)
                 print("to-accept is ", to_accept)
                 self.summary_log("to-accept is " + str(to_accept))
                 # switch network to main
@@ -7696,7 +7929,7 @@ class DEH():
                 S = self.simple_predict(split_var)
                 i3w = product_sum_3way(S).sum()/S.shape[-1]
                 self.gL2_sparsify(data, n_points=n_update_pts[-1], n_runs=n_runs,
-                                  split_var=split_var)
+                                  split_var=split_var, setpoint = i3w//(n_runs+1)**2)
                 old_nodes = self.copy()
                 endmembers = self.get_base_endnodes()
                 depth = self.get_depth()
@@ -7709,7 +7942,7 @@ class DEH():
                 for i in range(n_runs):
                     S = self.simple_predict(split_var)
                     i3w = product_sum_3way(S).sum()/S.shape[-1]
-                    self.gL2_sparsify(data, n_points=n_update_pts[-1], n_runs=n_runs,
+                    self.gL2_sparsify(data, n_points=n_update_pts[0], n_runs=n_runs,
                                   split_var=split_var, setpoint=(i3w*((i+1)/(n_runs+1))))
                     #self.shake(data, n_runs=n_runs, n_pts=n_update_pts[0],
                     #                         obj_record=obj_record, split_var=split_var)
@@ -7719,9 +7952,18 @@ class DEH():
                     self.equiliberate(data, 
                                     obj_record=obj_record,
                                     n_runs=n_runs,
-                                    n_pts=n_update_pts[-1],
+                                    n_pts=n_update_pts[0],
                                     epsilon=0,
                                    split_var = split_var)
+                self.shake(data, n_runs=n_runs, n_pts=n_update_pts[-1],
+                                             obj_record=obj_record, split_var=split_var,
+                                             penalty='nu')
+                self.equiliberate(data, 
+                                obj_record=obj_record,
+                                n_runs=n_runs,
+                                n_pts=n_update_pts[-1],
+                                epsilon=0,
+                               split_var = split_var)
                         #self.shake(data, n_runs=n_runs, n_pts=n_update_pts[0],
                     #                         obj_record=obj_record, split_var=split_var,
                     #                        penalty='nu')
@@ -7738,7 +7980,7 @@ class DEH():
         L = len(node)
         if len(split_var)==0:
             split_var=data
-        data_points = (self.nodes[node].map == 1)&(self.weights>0)
+        data_points = (self.nodes[node].map >= 0.5)&(self.weights>0)
         if data_points.sum() > len(self.nodes):
             print("starting split with points ", data_points.sum())
 
@@ -7770,7 +8012,7 @@ class DEH():
                                           split_var=split_var[data_points])
                 S = node_trainer.simple_predict(split_var[data_points])
                 max_per_endm = S.max(axis=1)
-                if max_per_endm.min()==1:
+                if max_per_endm.min()>0.5:
                     go_on=False
                 print(len(max_per_endm), "max_per:endm")
                 if len(max_per_endm) > 2:
@@ -9288,7 +9530,7 @@ class DEH():
         
         
         
-def quick_split(data, tol=1e-6, weights = (), ppa=False, even=False):
+def quick_split(data, tol=1e-6, weights = (), ppa=True, even=False):
     if len(weights)==0:
         j0 = data.mean(axis=0)
         #print(j0.shape)
@@ -9452,6 +9694,9 @@ def classify_from_partition(data, coef, intercept, threshold=0, spread=1):
 def svm_from_classifiers(image, classifier0, classifier1):
     #print(image.shape, classifier0.shape)
     pw = (classifier1 - classifier0)
+    if np.dot(pw, pw) == 0:
+        w = 0*pw
+        d = 0
     w = 2 * pw / np.dot(pw, pw)
     d = -np.dot(pw, classifier1 + classifier0)/ np.dot(pw, pw)
     
@@ -9769,3 +10014,13 @@ def twoen_percent(S):
 
 def product_sum_3way(S):
     return (1-np.sum(S**2*(3-2*S), axis=0))/6
+
+    
+def dataset_expander(data):
+    data_x = (data.T/np.sum(np.abs(data**2), axis=-1)**(0.5*(1))).T
+    errf = np.mean(np.sum((data - data.mean(axis=0))**2, axis=-1))
+    errN = np.mean(np.sum((data_x - data_x.mean(axis=0))**2, axis=-1))
+    B = data.shape[-1]
+    
+    dx = np.hstack([data_x, data*np.sqrt(errN)/(np.sqrt(errf)*(B)**0.5)])
+    return dx
