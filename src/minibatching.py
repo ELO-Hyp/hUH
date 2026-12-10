@@ -786,7 +786,7 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
         #    cg = len(DEH.get_end_nodes())
 
         for n in DEH.nodes:
-            print(n,(DEH.nodes[n].map**2).sum())
+            print(n,(DEH.nodes[n].map).sum())
         for n in en:
             print("node: ", n, (DEH.nodes[n].map >0.5).sum())
             if n in nodes_2_split:#(DEH.nodes[n].map >0.5).sum() > split_min:
@@ -794,7 +794,8 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
                 DEH.weights = sample.weights
                 old_full_weight = DEH.full_weights
                 DEH.full_weights = sample.weights
-                DEH.init_node_split(n, sample.data, nruns, n_pts=-1, split_var=sample.split_var)
+                DEH.init_node_split(n, sample.data, nruns, n_pts=-1, split_var=sample.split_var,
+                                   min_split=split_min)
                 DEH.full_weights = old_full_weight
         DEH.simple_predict(sample.split_var)
         DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
@@ -871,9 +872,15 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
         DEH.deh = DEH.copy()
         #DEH.save(DEH.save_name + '_cycle_' + str(cycle) +'_pre.h5')
         #mb_delete_paced_nodes(DEH, sample.split_var, to_keep = cycle+2)
-        mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
-        mb_clean_lower_levels(DEH)
-        mb_substantiate_zeros(DEH)
+        n_orig = len(DEH.get_end_nodes()) + 1
+        n_new = n_orig - 1
+        while n_new < n_orig:
+            n_orig = n_new
+            mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
+            mb_clean_lower_levels(DEH)
+            mb_substantiate_zeros(DEH)
+            n_new = len(DEH.get_end_nodes())
+       
         
         DEH.simple_predict(sample.split_var)
         DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\

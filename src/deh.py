@@ -5461,14 +5461,15 @@ class DEH():
     
     def sparse_grow_node(self, indata, split_var, to_grow):
         if indata.shape[1]==2*split_var.shape[1]:
-            print("in here")
+            #print("in here")
             data = indata[:,:split_var.shape[1]]
         else:
             data = indata
         self.grow_node(to_grow)
         self.nodes[to_grow].splitter = (np.zeros(split_var.shape[1], dtype=np.float32), 0)
         #print(self.nodes[to_grow].splitter[0].shape)
-        self.simple_predict(split_var)
+        if len(self.nodes[''].map)!=len(split_var):
+            self.simple_predict(split_var)
         self.hprint(to_grow, "2grow")
         #print(data.shape)
         if np.sum(self.nodes[to_grow].map==1)>1:
@@ -7975,13 +7976,17 @@ class DEH():
         return obj_record
     
     
-    def init_node_split(self, node, data, n_runs, n_pts, split_var=()):
+    def init_node_split(self, node, data, n_runs, n_pts, split_var=(), 
+                       min_split=-1):
         insp_node = node
         L = len(node)
         if len(split_var)==0:
             split_var=data
         data_points = (self.nodes[node].map >= 0.5)&(self.weights>0)
-        if data_points.sum() > len(self.nodes):
+        if min_split==-1:
+            min_split = len(self.nodes)
+            
+        if data_points.sum() > min_split:
             print("starting split with points ", data_points.sum())
 
             node_trainer = self.copy()
@@ -8014,7 +8019,7 @@ class DEH():
                 max_per_endm = S.max(axis=1)
                 if max_per_endm.min()>0.5:
                     go_on=False
-                print(len(max_per_endm), "max_per:endm")
+                #print(len(max_per_endm), "max_per:endm")
                 if len(max_per_endm) > 2:
                     go_on=False
 
