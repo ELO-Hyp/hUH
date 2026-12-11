@@ -798,8 +798,8 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
                                    min_split=split_min)
                 DEH.full_weights = old_full_weight
         DEH.simple_predict(sample.split_var)
-        DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
-                            for i in range(DEH.get_depth()+1)]
+        #DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
+        #                    for i in range(DEH.get_depth()+1)]
 
         if set_scale > 0:
             DEH.scaling_factor = (set_scale)**(1/DEH.get_depth())
@@ -883,8 +883,8 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
        
         
         DEH.simple_predict(sample.split_var)
-        DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
-                            for i in range(DEH.get_depth()+1)]
+        #DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
+        #                    for i in range(DEH.get_depth()+1)]
 
 
         if set_scale > 0:

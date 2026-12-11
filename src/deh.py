@@ -5468,8 +5468,8 @@ class DEH():
         self.grow_node(to_grow)
         self.nodes[to_grow].splitter = (np.zeros(split_var.shape[1], dtype=np.float32), 0)
         #print(self.nodes[to_grow].splitter[0].shape)
-        if len(self.nodes[''].map)!=len(split_var):
-            self.simple_predict(split_var)
+        #if len(self.nodes[''].map)!=len(split_var):
+        self.simple_predict(split_var)
         self.hprint(to_grow, "2grow")
         #print(data.shape)
         if np.sum(self.nodes[to_grow].map==1)>1:
