@@ -711,11 +711,26 @@ def mb_sparsifyII(DEH, data, n_update_pts, n_runs, sample, split_var=(), rate=2,
                 #return old_nu
             #old_nu = DEH.nu
             #DEH.nu = old_nu    
+
+            
+def fg_ratio(DEH, node):
+    mymap = DEH.nodes[node].map
+    fg = mymap >= 0.5
+    bg = mymap < 0.5
+    return mymap[fg].sum()/(1e-16+mymap[bg].sum())
+
+
+def fg_diff(DEH, node):
+    mymap = DEH.nodes[node].map
+    fg = mymap >= 0.5
+    bg = mymap < 0.5
+    return mymap[fg].sum()-(1e-16+mymap[bg].sum())
     
+
     
 def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
            data_func = lambda x,y: x[y], split_func = lambda x,y: x[y],
-           set_scale=-1, vm=3, shake=False, reflate=False):
+           set_scale=-1, vm=3, shake=False, reflate=False, fg=False):
     #initialize first 2-split
     split_min = 2*vm+1
     DEH.load_data = data_func
@@ -758,7 +773,10 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
 
 
     #delete nodes that fall below threshold
-    mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
+    if fg:
+        mb_delete_fg_nodes(DEH, sample.split_var)
+    else:
+        mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
     mb_clean_lower_levels(DEH)
     mb_substantiate_zeros(DEH)
     #print(DEH.nodes)
@@ -876,6 +894,11 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
         n_new = n_orig - 1
         while n_new < n_orig:
             n_orig = n_new
+            DEH.simple_predict(sample.split_var)
+            if fg:
+                mb_delete_fg_nodes(DEH, sample.split_var)
+            else:
+                mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
             mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
             mb_clean_lower_levels(DEH)
             mb_substantiate_zeros(DEH)
@@ -897,6 +920,246 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
     #mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
     DEH.save(DEH.save_name + 'FINAL.h5') 
         
+        
+        
+def valid_fg_count(DEH):
+    viables = []
+    for n in DEH.nodes:
+        if n+'1' in DEH.nodes:
+            fg_rat = np.minimum(fg_ratio(DEH, n+'0'),fg_ratio(DEH, n+'1'))
+            if fg_rat > 0:
+                viables.append(n)
+    return len(viables)
+        
+        
+def N_top_fg_nodes(DEH, L):
+    splitters_selected = [""]
+    while len(splitters_selected)<L:
+        viables = {}
+        unselected_nodes = [n for n in DEH.nodes if n not in splitters_selected]
+        for n in unselected_nodes:
+            if n[:-1] in splitters_selected:
+                if n+'1' in DEH.nodes:
+                    viables[n]=np.minimum(fg_ratio(DEH, n+'0'),fg_ratio(DEH, n+'1'))
+                    print(n, viables[n])
+        print("selecting")
+        splitters_selected.append(max(viables, key=viables.get))
+    return splitters_selected
+
+
+def expand_splitters(splitters):
+    full_list = copy.deepcopy(splitters)
+    for s in splitters:
+        full_list.append(s+'0')
+        full_list.append(s+'1')
+    return list(set(full_list))
+
+
+def mb_delete_least_positive_nodes(DEH, split_var, L):
+    ben = DEH.get_base_endnodes()
+    while len(ben)>L:
+        to_delete=[]
+        possibilities = {}
+        DEH.simple_predict(split_var)
+        for b in ben:
+            possibilities[b]=DEH.nodes[b].map[DEH.nodes[b].map > 0.5].sum()
+        to_delete.append(min(possibilities, key=possibilities.get))
+        
+        deletion_routing_table = list_delete_base_endnodes(DEH, to_delete)
+        remove_from_list(DEH, deletion_routing_table)
+        mb_clean_lower_levels(DEH)
+        mb_substantiate_zeros(DEH)
+        ben = DEH.get_base_endnodes()
+        
+    return possibilities[to_delete[0]]
+
+def mb_delete_lowest_fg_nodes(DEH, split_var, L):
+    ben = DEH.get_base_endnodes()
+    while len(ben)>L:
+        to_delete=[]
+        possibilities = {}
+        DEH.simple_predict(split_var)
+        for b in ben:
+            possibilities[b]=fg_ratio(DEH, b)
+        to_delete.append(min(possibilities, key=possibilities.get))
+        
+        deletion_routing_table = list_delete_base_endnodes(DEH, to_delete)
+        remove_from_list(DEH, deletion_routing_table)
+        mb_clean_lower_levels(DEH)
+        mb_substantiate_zeros(DEH)
+        ben = DEH.get_base_endnodes()
+        
+    return possibilities[to_delete[0]]
+
+
+def mb_delete_lower_fg_nodes(DEH, L):
+    splitters_selected = N_top_fg_nodes(DEH, L)
+    keep_list = expand_splitters(splitters_selected)
+    reject_list = [n for n in DEH.nodes if n not in keep_list]
+    print(keep_list, reject_list)
+    while any(item in reject_list for item in DEH.get_base_endnodes()):
+        ben = DEH.get_base_endnodes()
+        to_delete=[]
+        for b in ben:
+            if b not in keep_list:
+                to_delete.append(b)
+            
+        deletion_routing_table = list_delete_base_endnodes(DEH, to_delete)
+        remove_from_list(DEH, deletion_routing_table)
+        
+    return reject_list
+
+        
+def mb_sequential_growth(DEH, data, npts, nruns, split_var, sample,
+           data_func = lambda x,y: x[y], split_func = lambda x,y: x[y],
+           set_scale=-1, shake=False, vm=1, max_L=-1, pos=False):
+    #initialize first 2-split
+    split_min = 2*vm+1
+    DEH.load_data = data_func
+    DEH.load_split = split_func
+
+    DEH.nodes_per_cycle = [['']]
+    DEH.neighbors = np.ones(data.shape[0])
+    DEH.full_weights = np.ones(data.shape[0])
+    #DEH.neighbors = np.zeros(data.shape[0])#deh.quick_nn(data.reshape(DEH.plot_size + (-1,)), k_size=1).flatten()
+    #DEH.set_neighbor_weights(data, ())
+    data = data
+
+    DEH.get_full_weights()
+    split_var = split_var
+
+    DEH.get_full_weights()
+
+    DEH.weights = sample.weights
+    DEH.parameter_initialization(sample.data)
+
+    DEH.nodes[''].splitter = (np.zeros(split_var.shape[1],dtype=np.float32),0)
+
+    DEH.sparse_grow_node(sample.data, sample.split_var, '')
+    if set_scale > 0:
+        DEH.scaling_factor = (set_scale)**(1/DEH.get_depth())
+    mb_equiliberate(DEH, data, npts, nruns,
+                    split_var=split_var, sample_cube=sample)
+
+
+    ##delete nodes that fall below threshold
+    #mb_delete_lower_fg_nodes(DEH, 2)
+    #mb_clean_lower_levels(DEH)
+    #mb_substantiate_zeros(DEH)
+    #print(DEH.nodes)
+
+    cycle = 0
+    DEH.nodes_per_cycle.append(list(DEH.nodes.keys()))
+    go_on = True
+    #while cycle < n_cycles:
+    while go_on:#len(DEH.nodes_per_cycle[-2]) < len(DEH.nodes_per_cycle[-1]):
+        cycle += 1
+        print(cycle, 'cycle')
+
+
+
+        #split each previous endnode
+        en = DEH.get_base_endnodes()
+        DEH.simple_predict(sample.split_var)
+        nodes_2_split = [n for n in en if (DEH.nodes[n].map >0.5).sum() > split_min]
+        DEH.binarize_lmdas()
+        DEH.lmda_2_map()
+        DEH.weights = sample.weights
+        DEH.nu = 0
+
+        #if certain_growth:
+        #    cg = len(DEH.get_end_nodes())
+
+        for n in DEH.nodes:
+            print(n,(DEH.nodes[n].map).sum())
+        for n in en:
+            print("node: ", n, (DEH.nodes[n].map >0.5).sum())
+            if n in nodes_2_split:#(DEH.nodes[n].map >0.5).sum() > split_min:
+                DEH.sparse_grow_node(sample.data, sample.split_var, n)
+                DEH.weights = sample.weights
+                old_full_weight = DEH.full_weights
+                DEH.full_weights = sample.weights
+                DEH.init_node_split(n, sample.data, nruns, n_pts=-1, split_var=sample.split_var,
+                                   min_split=split_min)
+                DEH.full_weights = old_full_weight
+        DEH.simple_predict(sample.split_var)
+        #DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
+        #                    for i in range(DEH.get_depth()+1)]
+
+        if set_scale > 0:
+            DEH.scaling_factor = (set_scale)**(1/DEH.get_depth())
+
+        #for k in range(2):
+        #DEH.nu = 0
+        #print("equilib")
+        mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample, spect=False)
+        
+        if shake:
+            mb_shake(DEH, data, npts, nruns, sample=sample,
+                        split_var=split_var, penalty='gamma')
+            mb_shake(DEH, data, npts, nruns, sample=sample,
+                        split_var=split_var, penalty='gamma', positive=False)
+            #mb_relax(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
+            mb_shake(DEH, data, npts, nruns, sample=sample,
+                        split_var=split_var, penalty='gamma')
+        else:
+            mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
+        mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)   
+
+        if max_L>0:
+            go_on = cycle + 1 < max_L
+        else:
+            go_on = valid_fg_count(DEH) > cycle+1
+        
+        #n_orig = len(DEH.get_end_nodes()) + 1
+        #n_new = n_orig - 1
+        #while n_new < n_orig:
+        #    n_orig = n_new
+        DEH.save(DEH.save_name + '_cycle_' + str(cycle) +'.h5')
+        
+        DEH.simple_predict(sample.split_var)
+        if pos:
+            go_on = mb_delete_least_positive_nodes(DEH, sample.split_var, cycle+2) > 0
+        else:
+            go_on = mb_delete_lowest_fg_nodes(DEH, sample.split_var, cycle+2) > 0 
+        ####mb_delete_lower_fg_nodes(DEH, cycle+1)
+        mb_clean_lower_levels(DEH)
+        mb_substantiate_zeros(DEH)
+        #    n_new = len(DEH.get_end_nodes())
+            
+
+
+        #DEH.save(DEH.save_name + '_cycle_' + str(cycle) +'.h5')
+
+        #mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
+
+
+        #nu = mb_sparsifyII(DEH, data, npts, nruns, sample, split_var=split_var, rate=2,
+        #                certain_growth=0, threshold=20, penalty='gamma')
+        #mb_sparsifyII(DEH, data, npts, nruns, sample, split_var=split_var, rate=2,
+        #                certain_growth=cg+1, threshold=20)
+
+        #delete nodes that fall below threshold
+        DEH.deh = DEH.copy()
+        #DEH.save(DEH.save_name + '_cycle_' + str(cycle) +'_pre.h5')
+        #mb_delete_paced_nodes(DEH, sample.split_var, to_keep = cycle+2)
+        
+       
+        
+        DEH.simple_predict(sample.split_var)
+        #DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
+        #                    for i in range(DEH.get_depth()+1)]
+
+
+        if set_scale > 0:
+            DEH.scaling_factor = (set_scale)**(1/DEH.get_depth())
+
+        print(DEH.get_end_nodes())
+        DEH.nodes_per_cycle.append(list(DEH.nodes.keys()))
+
+
+    #mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
+    DEH.save(DEH.save_name + 'FINAL.h5') 
     
 # general utilities
 def desc_of_node(DEH, node):
@@ -1008,6 +1271,19 @@ def remove_from_list(DEH, rlist):
     for p in popped_list:
         DEH.nodes[p[1:]]=DEH.nodes.pop(p)
 
+
+def mb_delete_fg_nodes(DEH, split_var):
+    d = DEH.get_depth()
+    ben = DEH.get_base_endnodes()
+    to_delete = []
+    for b in ben:
+        if fg_ratio(DEH, b) < 1:
+            to_delete.append(b)
+            
+    deletion_routing_table = list_delete_base_endnodes(DEH, to_delete)
+    remove_from_list(DEH, deletion_routing_table)
+    return deletion_routing_table        
+        
         
 def mb_delete_small_nodes(DEH, split_var, vmin = 10):
     d = DEH.get_depth()
