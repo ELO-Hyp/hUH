@@ -3086,7 +3086,10 @@ class DEH():
                                 if np.sum((ldata[pix]-c)**2)==0:
                                     i -= 1
                             
-                            pix = tc_sorted[i]
+                            try:
+                                pix = tc_sorted[i]
+                            except IndexError:
+                                pix = tc_sorted[-1]
                                 
                             
                             self.hprint(n, total_change[pix], i)#, [int(i) for i in total_change[tc_sorted][-self.PAA_backcount:]], i)
@@ -8040,6 +8043,7 @@ class DEH():
             #for i in ['0','1']:
             #    self.nodes[node+i].classifier = np.copy(node_trainer.nodes[i].classifier)
             del node_trainer
+            print("node split complete")
                                 
                     
     def exhaustive_full_run(self, rdata, n_pts=(1000,0), mpp_tol=0.3, n_runs=10, saturation=(), split_var=()):
