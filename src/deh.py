@@ -10025,13 +10025,15 @@ def product_sum_3way(S):
     return (1-np.sum(S**2*(3-2*S), axis=0))/6
 
     
-def dataset_expander(data, even=False):
+def dataset_expander(data, even=False, fourth=False):
     data_x = (data.T/np.sum(np.abs(data**2), axis=-1)**(0.5*(1))).T
     errf = np.mean(np.sum((data - data.mean(axis=0))**2, axis=-1))
     errN = np.mean(np.sum((data_x - data_x.mean(axis=0))**2, axis=-1))
     B = data.shape[-1]
     if even:
         dx = np.hstack([data_x, data*np.sqrt(errN)/(np.sqrt(errf))])
+    elif fourth:
+        dx = np.hstack([data_x, data*np.sqrt(errN)/(np.sqrt(errf)*(B)**0.25)])
     else:
         dx = np.hstack([data_x, data*np.sqrt(errN)/(np.sqrt(errf)*(B)**0.5)])
     return dx
