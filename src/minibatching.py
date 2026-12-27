@@ -730,7 +730,8 @@ def fg_diff(DEH, node):
     
 def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
            data_func = lambda x,y: x[y], split_func = lambda x,y: x[y],
-           set_scale=-1, vm=3, shake=False, reflate=False, fg=False):
+           set_scale=-1, vm=3, shake=False, reflate=False, fg=False,
+                    top_level=-1):
     #initialize first 2-split
     split_min = 2*vm+1
     DEH.load_data = data_func
@@ -818,6 +819,9 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
         DEH.simple_predict(sample.split_var)
         #DEH.level_scores = [(DEH.remainder_at_level(sample.data,i)**2).sum(axis=1).mean()\
         #                    for i in range(DEH.get_depth()+1)]
+        if top_level > 0:
+            if DEH.get_depth() >= top_level:
+                DEH.level_scores = (top_level)*[1] + (DEH.get_depth()-top_level+1)*[0.5]
 
         if set_scale > 0:
             DEH.scaling_factor = (set_scale)**(1/DEH.get_depth())
