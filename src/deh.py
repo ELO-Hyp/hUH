@@ -8011,7 +8011,9 @@ class DEH():
             #node_trainer.sparse_grow_node(data[data_points], data[data_points], '')
             #print(node_trainer.nodes[''].splitter)
             go_on = True
+            i = 0
             while go_on:
+                i+=1
                 node_trainer.equiliberate(data[data_points], 
                                           obj_record=[0],
                                           n_runs=n_runs,
@@ -8024,6 +8026,8 @@ class DEH():
                     go_on=False
                 #print(len(max_per_endm), "max_per:endm")
                 if len(max_per_endm) > 2:
+                    go_on=False
+                if i > n_runs**2:
                     go_on=False
 
 
