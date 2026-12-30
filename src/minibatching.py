@@ -546,7 +546,7 @@ def mb_relax(DEH, data, npts, nruns, split_var, sample_cube):
         
         
 def mb_shake(DEH, data, n_update_pts, n_runs, sample, split_var=(), penalty='nu', rate=2,
-            positive=True):
+            positive=True, init_bound=0):
     EPS = 1e-4
     DEH.reg = 0
     DEH.nu = 0
@@ -557,7 +557,10 @@ def mb_shake(DEH, data, n_update_pts, n_runs, sample, split_var=(), penalty='nu'
                                  split_var=split_var, sample_cube=sample)
     objsll = np.array([obj_record[-i][-2] for i in range(1,n_runs+1)])
     objsoa = np.array([obj_record[-i][-1] for i in range(1,n_runs+1)])
-    bound = objsll.mean()
+    if init_bound==0:
+        bound = objsll.mean()
+    else:
+        bound = np.minimum(init_bound, objsll.mean())
     #obj_std = objs.std()
     #bound = obj_mean
     if positive:
@@ -596,6 +599,8 @@ def mb_shake(DEH, data, n_update_pts, n_runs, sample, split_var=(), penalty='nu'
             DEH.nodes[n].classifier = np.copy(old_nodes[n].classifier)
         except AttributeError:
             DEH.nodes[n].classifier = np.copy(old_nodes[n].classifier)  
+    
+    return bound
     
     
     
@@ -925,6 +930,22 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
 
         print(DEH.get_end_nodes())
         DEH.nodes_per_cycle.append(list(DEH.nodes.keys()))
+
+    while n_new < n_orig:
+        if shake:
+            mb_shake(DEH, data, npts, nruns, sample=sample,
+                        split_var=split_var, penalty='gamma')
+        n_orig = n_new
+        DEH.simple_predict(sample.split_var)
+        if fg:
+            mb_delete_fg_nodes(DEH, sample.split_var)
+        else:
+            mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
+        mb_delete_small_nodes(DEH, sample.split_var, vmin=vm)
+        mb_clean_lower_levels(DEH)
+        mb_substantiate_zeros(DEH)
+        n_new = len(DEH.get_end_nodes())
+    
 
 
     #mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample)
@@ -1328,3 +1349,5 @@ def old_mb_delete_small_nodes(DEH, split_var, vmin = 10):
                 
         for n in new_delete:
             DEH.delete_node(n)
+
+    
