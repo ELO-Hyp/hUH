@@ -930,7 +930,9 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
 
         print(DEH.get_end_nodes())
         DEH.nodes_per_cycle.append(list(DEH.nodes.keys()))
-
+    
+    n_new = len(DEH.get_end_nodes())
+    n_orig = len(DEH.get_end_nodes())+1
     while n_new < n_orig:
         if shake:
             mb_shake(DEH, data, npts, nruns, sample=sample,
