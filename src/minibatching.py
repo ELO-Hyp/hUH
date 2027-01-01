@@ -840,13 +840,13 @@ def mb_simple_growth(DEH, data, npts, nruns, split_var, sample,
         
         if shake:
             oeo = DEH.only_ends
-            mb_shake(DEH, data, npts, nruns, sample=sample,
-                        split_var=split_var, penalty='gamma')
-            DEH.only_ends=True
-            mb_shake(DEH, data, npts, nruns, sample=sample,
-                        split_var=split_var, penalty='gamma')
-            DEH.only_ends=oeo
-            mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample, spect=False)
+            #mb_shake(DEH, data, npts, nruns, sample=sample,
+            #            split_var=split_var, penalty='gamma')
+            #DEH.only_ends=True
+            #mb_shake(DEH, data, npts, nruns, sample=sample,
+            #            split_var=split_var, penalty='gamma')
+            #DEH.only_ends=oeo
+            #mb_equiliberate(DEH, data, npts, nruns, split_var=split_var, sample_cube=sample, spect=False)
             bound1 = mb_shake(DEH, data, npts, nruns, sample=sample,
                         split_var=split_var, penalty='gamma')
             old_nodes = DEH.copy_nodes()
